@@ -28,16 +28,26 @@ cd "$(dirname "$REPO")"
 # --- environment ----------------------------------------------------
 module purge
 module load CUDA
-ml releases/2023a; module load JupyterLab Transformers; source "$REPO/../shaprag/bin/activate"
+ml releases/2023a; module load JupyterLab Transformers
+source "$REPO/../shaprag/bin/activate"     # the venv sits next to conflict_bench/
 
 # --- run ------------------------------------------------------------
 # Both commands resume if the job is restarted.
 # MODEL is an HF id or a local directory with weights + tokenizer; override
 # at submit time with  sbatch --export=ALL,MODEL=/path/to/model build_and_run.sh
 MODEL=${MODEL:-/globalsc/ulb/code_wit/ekuzmenk/LLMX/models_phi/microsoft/Phi-3.5-mini-instruct}
+# Extra arguments, also overridable with --export (no commas inside them):
+#   BUILD_ARGS="--limit 300"                    a pilot build on 300 seed facts
+#   HARNESS_ARGS="--recipes all --name full"    the full method run
+#   SKIP_BUILD=1                                harness only (build already done)
+BUILD_ARGS=${BUILD_ARGS:-}
+HARNESS_ARGS=${HARNESS_ARGS:---limit 100 --name pilot100}
 
 # 1. build every instance for this model -> conflict_bench/bench/<model>/
-python -m conflict_bench.construct.build --model "$MODEL"
+#    (default: ALL seed facts; finished work is skipped on a re-run)
+if [ -z "$SKIP_BUILD" ]; then
+    python -m conflict_bench.construct.build --model "$MODEL" $BUILD_ARGS || exit 1
+fi
 
-# 2. pilot: the methods on ~100 instances of the four core recipes
-python -m conflict_bench.harness --model "$MODEL" --limit 100 --name pilot100
+# 2. the methods (default: a pilot on ~100 instances of the four core recipes)
+python -m conflict_bench.harness --model "$MODEL" $HARNESS_ARGS

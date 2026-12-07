@@ -23,7 +23,8 @@ from collections import Counter
 
 from conflict_bench.core import prompts
 from conflict_bench.construct import match
-from conflict_bench.construct.common import (Appender, model_dir, read_jsonl)
+from conflict_bench.construct.common import (Appender, model_dir, read_jsonl,
+                                             write_jsonl)
 from conflict_bench.construct.seed import load_relations
 
 ABSTAIN = re.compile(
@@ -160,4 +161,25 @@ def run(cfg, model, facts, pools, limit=None):
     w.close()
     beliefs = read_jsonl(out)
     print("[beliefs] states:", dict(Counter(b["state"] for b in beliefs)))
+    return beliefs
+
+
+def relabel(cfg) -> list:
+    """Re-derive every state from the stored signals under the config's
+    current `beliefs:` thresholds, and rewrite beliefs.jsonl if any changed.
+    No model needed.  (A change to the ABSTAIN regex is NOT picked up here:
+    that changes the answer clusters themselves, so re-run elicitation.)"""
+    out = model_dir(cfg) / "beliefs.jsonl"
+    beliefs = read_jsonl(out)
+    th = cfg.get("beliefs", {})
+    changed = Counter()
+    for b in beliefs:
+        new = state_of(b["modal_cluster"], b["sample_agree"], b["forms_agree"],
+                       b["n_forms"], th)
+        if new != b["state"]:
+            changed[f"{b['state']} -> {new}"] += 1
+            b["state"] = new
+    if changed:
+        write_jsonl(out, beliefs)
+        print("[beliefs] relabelled under the current thresholds:", dict(changed))
     return beliefs

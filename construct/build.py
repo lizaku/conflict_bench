@@ -19,8 +19,7 @@ import argparse
 
 from conflict_bench.construct import beliefs, contexts, export, measure, seed
 from conflict_bench.construct.common import (load_config, load_model,
-                                             model_dir, model_name, read_jsonl,
-                                             utf8_stdout)
+                                             model_name, utf8_stdout)
 
 STEPS = ["seed", "beliefs", "contexts", "measure", "export"]
 
@@ -46,8 +45,9 @@ def main(argv=None):
     if "beliefs" in steps:
         beliefs.run(cfg, model, facts, pools, limit)
     if "contexts" in steps:
-        contexts.run(cfg, facts, read_jsonl(model_dir(cfg) / "beliefs.jsonl"),
-                     pools, model_name(cfg))
+        # states are re-derived from the stored signals, so editing the
+        # `beliefs:` thresholds takes effect with --steps contexts,measure,export
+        contexts.run(cfg, facts, beliefs.relabel(cfg), pools, model_name(cfg))
     if "measure" in steps:
         measure.run(cfg, model, args.measure_limit)
     if "export" in steps:
