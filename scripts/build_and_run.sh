@@ -35,7 +35,7 @@ source "$REPO/../shaprag/bin/activate"     # the venv sits next to conflict_benc
 # Both commands resume if the job is restarted.
 # MODEL is an HF id or a local directory with weights + tokenizer; override
 # at submit time with  sbatch --export=ALL,MODEL=/path/to/model build_and_run.sh
-MODEL=${MODEL:-microsoft/Phi-3.5-mini-instruct}
+MODEL=${MODEL:-/globalsc/ulb/code_wit/ekuzmenk/LLMX/models_phi/microsoft/Phi-3.5-mini-instruct}
 # Extra arguments, also overridable with --export (no commas inside them):
 #   BUILD_ARGS="--limit 300"                    a pilot build on 300 seed facts
 #   HARNESS_ARGS="--recipes all --name full"    the full method run
