@@ -283,8 +283,8 @@ class ModelWrapper:
         `vec` is either one tensor applied at every layer, or a
         {layer: tensor} mapping (CAA vectors are layer-specific).
         Use with a norm-matched random `vec` for the control condition.
-        Orthogonalization against v_use happens BEFORE calling this
-        (see methods/steerers/steerers.py::ActivationAddition._effective_vec).
+        `vec` is added as is: its size relative to the residual stream is the
+        caller's responsibility (methods/representations.py::ActivationAddition).
         """
         dtype = next(self.model.parameters()).dtype
 

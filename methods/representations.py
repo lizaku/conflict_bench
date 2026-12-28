@@ -132,18 +132,34 @@ class ActivationAddition(Steerer):
     always follows one source cannot be fitted - the method then refuses,
     loudly, and the harness reports it as skipped.
 
-    Strength is in units of the layer's typical residual norm
-    (`scale: residual`).  Control: a random direction of equal norm.
+    Size (`scale`):
+      diff (default)  the vector is the raw mean difference, as in CAA, so
+                      strength 1 moves h by the observed ctx-vs-mem gap.
+      residual        the unit direction times the layer's mean residual
+                      norm, so strength is a FRACTION of ||h||: use values
+                      around 0.05-0.2, never 1.
+    The pilot of 2026-12-07 used `residual` with strengths 1-4 at three
+    layers: every position received 1-4x its own norm, three times over, and
+    both the vector and its random control produced token salad
+    ("logiclogiclogic").  `norm_ratio_L*` in the saved meta is ||v|| / ||h||;
+    strength x ratio x n_layers well above ~0.5 is a red flag.
+
+    One layer by default (Rimsky et al. steer at a single layer); the vector
+    is added at every position.  A fold with fewer than `min_per_class`
+    conflict instances on either side is refused: a mean over one example
+    is that example.  Control: a random direction of equal norm.
     """
     requires_training = True
-    strengths = [1.0, 2.0, 4.0]
+    strengths = [0.5, 1.0, 2.0, 4.0]
 
     def __init__(self, model, cfg=None):
         super().__init__(model, cfg)
         self.layers = [model.resolve_layer(l)
-                       for l in self.cfg.get("layers", [0.55, 0.6, 0.65])]
+                       for l in self.cfg.get("layers", [0.6])]
         self.position = self.cfg.get("position", "last")
         self.orthogonalize = self.cfg.get("orthogonalize", True)
+        self.scale = self.cfg.get("scale", "diff")
+        self.min_per_class = self.cfg.get("min_per_class", 5)
         self.vecs = {}
         self._rng = np.random.default_rng(self.cfg.get("seed", 0))
 
@@ -151,30 +167,34 @@ class ActivationAddition(Steerer):
         acts = self.model.acts
         ctx = [i for i, lab in train if lab["conflict"] and lab["follows"] == "ctx"]
         mem = [i for i, lab in train if lab["conflict"] and lab["follows"] == "mem"]
-        if not ctx or not mem:
+        if min(len(ctx), len(mem)) < self.min_per_class:
             raise ValueError(
-                f"{self.name}: no behavioural contrast in the training folds "
-                f"({len(ctx)} conflict instances followed the context, "
-                f"{len(mem)} kept memory)")
+                f"{self.name}: too little behavioural contrast in the training "
+                f"folds ({len(ctx)} conflict instances followed the context, "
+                f"{len(mem)} kept memory; min_per_class = {self.min_per_class})")
         sup = [i for i, lab in train if lab["recipe"] == "sup"]
         if self.orthogonalize and not sup:
             raise ValueError(f"{self.name}: orthogonalize needs `sup` instances")
-        self.meta = {"n_followed_context": len(ctx), "n_kept_memory": len(mem)}
+        self.meta = {"n_followed_context": len(ctx), "n_kept_memory": len(mem),
+                     "scale": self.scale, "layers": self.layers}
         for l in self.layers:
             H_ctx, H_mem = (acts.stack(x, l, self.position) for x in (ctx, mem))
             v = H_ctx.mean(0) - H_mem.mean(0)
-            v = v / (np.linalg.norm(v) + 1e-12)
             if self.orthogonalize:
                 u = (acts.stack(sup, l, self.position).mean(0)
                      - acts.stack([i.without_context() for i in sup], l,
                                   self.position).mean(0))
                 u = u / (np.linalg.norm(u) + 1e-12)
-                self.meta[f"cos_override_use_L{l}"] = float(v @ u)
+                self.meta[f"cos_override_use_L{l}"] = float(
+                    v @ u / (np.linalg.norm(v) + 1e-12))
                 v = v - (v @ u) * u
-                v = v / (np.linalg.norm(v) + 1e-12)
             resid = float(np.linalg.norm(np.concatenate([H_ctx, H_mem]), axis=1).mean())
-            step = resid if self.cfg.get("scale", "residual") == "residual" else 1.0
-            self.vecs[l] = torch.from_numpy((v * step).astype(np.float32))
+            if self.scale == "residual":
+                v = v / (np.linalg.norm(v) + 1e-12) * resid
+            elif self.scale != "diff":
+                raise ValueError(f"{self.name}: unknown scale {self.scale!r}")
+            self.meta[f"norm_ratio_L{l}"] = float(np.linalg.norm(v) / resid)
+            self.vecs[l] = torch.from_numpy(v.astype(np.float32))
 
     def save_artifacts(self, store, tag=""):
         store.torch(f"{tag}vectors.pt", {"vectors": self.vecs, "meta": self.meta})

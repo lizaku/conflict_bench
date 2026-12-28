@@ -12,14 +12,33 @@
 #                into hop 1 of a 2-hop question; omit to never use it as hop 1
 # paraphrases    two more ways to ask the question, for the stability check
 #
+# Answer-pool cleaning (construct/seed.py: clean_pool), all optional:
+# synonyms       groups of names that are ONE answer; the first name listed
+#                becomes the canonical one ("American English" -> English)
+# parents        child: parent - different answers that are still compatible
+#                (Baptists is a kind of Protestantism), never used as a b
+# vague          values compatible with any other ("multiple languages")
+# drop_aliases   aliases that name something else in free text ("American")
+# filler_block   regexes: a filled sentence matching one is never a filler
+#                (the seed's template does not fit every subject)
+#
 # {s} is the subject.
 
 P101:  {label: field of work, single_valued: false, person: true,
         np: "the field of work of {s}",
-        paraphrases: ["In which field does {s} work?", "What is {s}'s field of work?"]}
+        paraphrases: ["In which field does {s} work?", "What is {s}'s field of work?"],
+        filler_block: ['field of \w+(or|er|ist|ian|ess|ant)\.$']}
 P103:  {label: native language, single_valued: true, person: true,
         np: "the native language of {s}",
-        paraphrases: ["Which language is {s}'s mother tongue?", "What language did {s} grow up speaking?"]}
+        paraphrases: ["Which language is {s}'s mother tongue?", "What language did {s} grow up speaking?"],
+        synonyms: [[English, American English, British English, Australian English,
+                    English language in England, African-American English],
+                   [Spanish, Argentine Spanish, Mexican Spanish],
+                   [French, Canadian French], [German, Austrian German],
+                   [Arabic, Classical Arabic, Egyptian Arabic], [Greek, Modern Greek],
+                   [Cantonese, Yue Chinese]],
+        parents: {Mandarin: Chinese, Cantonese: Chinese, Croatian: Serbo-Croatian},
+        drop_aliases: [American, Arabian, Iranian]}
 P108:  {label: employer, single_valued: false, person: true,
         np: "the employer of {s}",
         paraphrases: ["Who is the employer of {s}?", "Which organization does {s} work for?"]}
@@ -35,21 +54,54 @@ P1376: {label: capital of, single_valued: false,
         paraphrases: ["What is {s} the capital of?", "{s} is the capital of which place?"]}
 P140:  {label: religion, single_valued: true, person: true,
         np: "the religion of {s}",
-        paraphrases: ["What is the religion of {s}?", "Which religion does {s} follow?"]}
+        paraphrases: ["What is the religion of {s}?", "Which religion does {s} follow?"],
+        synonyms: [[Christianity, Christian], [Catholicism, Catholic, Catholic Church,
+                    Roman Catholic, Latin Church],
+                   [Protestantism, Protestant, protestant church], [Islam, Muslim, Musulman],
+                   [Buddhism, Buddhist], [atheism, atheist],
+                   [Mormonism, Mormons, The Church of Jesus Christ of Latter-day Saints],
+                   [Eastern Orthodoxy, Eastern Orthodox Church]],
+        parents: {Catholicism: Christianity, Protestantism: Christianity,
+                  Eastern Orthodoxy: Christianity, Greek Orthodox Church: Eastern Orthodoxy,
+                  Anglicanism: Protestantism, Church of England: Anglicanism,
+                  Episcopal Church: Anglicanism, Baptists: Protestantism,
+                  Southern Baptist Convention Church: Baptists, Methodism: Protestantism,
+                  United Methodist Church: Methodism, Lutheranism: Protestantism,
+                  Evangelical Lutheran Church in America: Lutheranism,
+                  Presbyterianism: Protestantism, Dutch Reformed Church: Protestantism,
+                  Congregational churches: Protestantism, Pentecostalism: Protestantism,
+                  Evangelicalism: Protestantism, Quakers: Protestantism,
+                  Seventh-day Adventist Church: Protestantism,
+                  Church of the Nazarene: Protestantism, Charismatic Movement: Christianity,
+                  born again: Christianity, Nondenominational Christianity: Christianity,
+                  Mormonism: Christianity, Mormon fundamentalism: Mormonism,
+                  "Jehovah's Witnesses": Christianity, nontrinitarianism: Christianity,
+                  Christian Science: Christianity, Christian atheism: Christianity,
+                  Byzantine Catholic: Catholicism, Ukrainian Greek Catholic Church: Catholicism,
+                  cultural Catholic: Catholicism, lapsed Catholic: Catholicism,
+                  Orthodox Judaism: Judaism, Haredi Judaism: Orthodox Judaism,
+                  Modern Orthodox Judaism: Orthodox Judaism, Reform Judaism: Judaism,
+                  Sunni Islam: Islam, Shia Islam: Islam, Twelver Shiism: Shia Islam,
+                  Alawites: Shia Islam, Ahmadiyya: Islam,
+                  Tibetan Buddhism: Buddhism, Zen: Buddhism, Vaishnavism: Hinduism,
+                  atheism: irreligion, agnosticism: irreligion, secular humanism: irreligion}}
 P155:  {label: follows, single_valued: true,
         np: "the predecessor of {s}",
-        paraphrases: ["What does {s} follow?", "Which work comes immediately before {s}?"]}
+        paraphrases: ["What does {s} follow?", "Which work comes immediately before {s}?"],
+        drop_aliases: [Japan, Italy, Spain, Korea, Palestine]}
 P159:  {label: headquarters location, single_valued: false,
         np: "the place where {s} is headquartered",
         paraphrases: ["Where is {s} headquartered?", "In which city is the headquarters of {s}?"]}
 P166:  {label: award received, single_valued: false, person: true,
-        paraphrases: ["Which award did {s} receive?", "What award was given to {s}?"]}
+        paraphrases: ["Which award did {s} receive?", "What award was given to {s}?"],
+        filler_block: ['award award']}
 P169:  {label: chief executive officer, single_valued: true,
         np: "the chief executive officer of {s}",
         paraphrases: ["Who is the CEO of {s}?", "Who is the chief executive officer of {s}?"]}
 P17:   {label: country, single_valued: true,
         np: "the country of {s}",
-        paraphrases: ["In which country is {s}?", "Which country is {s} located in?"]}
+        paraphrases: ["In which country is {s}?", "Which country is {s} located in?"],
+        drop_aliases: [America]}
 P170:  {label: creator, single_valued: false,
         np: "the creator of {s}",
         paraphrases: ["Who created {s}?", "Who is the creator of {s}?"]}
@@ -91,17 +143,24 @@ P38:   {label: currency, single_valued: true,
 P39:   {label: position held, single_valued: false, person: true,
         paraphrases: ["What position does {s} hold?", "Which position is held by {s}?"]}
 P407:  {label: language of work or name, single_valued: true,
-        paraphrases: ["In which language is {s}?", "What is the language of {s}?"]}
+        paraphrases: ["In which language is {s}?", "What is the language of {s}?"],
+        synonyms: [[English, American English, British English],
+                   [Spanish, Latin American Spanish],
+                   [Standard Mandarin, Simplified Chinese, Traditional Chinese]],
+        vague: [multiple languages],
+        drop_aliases: [American, Arabian]}
 P413:  {label: position played, single_valued: false, person: true,
         paraphrases: ["Which position does {s} play?", "What position does {s} play on the field?"]}
 P463:  {label: member of, single_valued: false,
-        paraphrases: ["Which group is {s} a member of?", "What is {s} a member of?"]}
+        paraphrases: ["Which group is {s} a member of?", "What is {s} a member of?"],
+        filler_block: ['member of the band']}
 P488:  {label: chairperson, single_valued: true,
         np: "the chairperson of {s}",
         paraphrases: ["Who is the chairperson of {s}?", "Who chairs {s}?"]}
 P495:  {label: country of origin, single_valued: true,
         np: "the country of origin of {s}",
-        paraphrases: ["Which country does {s} come from?", "What is the country of origin of {s}?"]}
+        paraphrases: ["Which country does {s} come from?", "What is the country of origin of {s}?"],
+        drop_aliases: [America]}
 P50:   {label: author, single_valued: true,
         np: "the author of {s}",
         paraphrases: ["Who wrote {s}?", "Who is the author of {s}?"]}
@@ -110,12 +169,15 @@ P54:   {label: member of sports team, single_valued: false, person: true,
         paraphrases: ["Which team does {s} play for?", "What sports team is {s} a member of?"]}
 P57:   {label: director, single_valued: false,
         np: "the director of {s}",
-        paraphrases: ["Who directed {s}?", "Who is the director of {s}?"]}
+        paraphrases: ["Who directed {s}?", "Who is the director of {s}?"],
+        filler_block: ['TV series .*film\)']}
 P6:    {label: head of government, single_valued: true,
         np: "the head of government of {s}",
         paraphrases: ["Who is the head of government of {s}?", "Who leads the government of {s}?"]}
 P641:  {label: sport, single_valued: true,
-        paraphrases: ["Which sport is {s} associated with?", "What sport does {s} play?"]}
+        paraphrases: ["Which sport is {s} associated with?", "What sport does {s} play?"],
+        parents: {rugby union: rugby, rugby league: rugby, sprint: athletics,
+                  NASCAR Cup Series: auto racing}}
 P86:   {label: composer, single_valued: false,
         np: "the composer of {s}",
         paraphrases: ["Who composed the music for {s}?", "Who is the composer of {s}?"]}

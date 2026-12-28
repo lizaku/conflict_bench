@@ -1,13 +1,32 @@
 # CLAUDE.md — conflict_bench
 
-Working notes for agents. `README.md` is the human-facing description,
-`PLAN.md` the design with a worked example, `DECISIONS.md` the record of every
-choice made while implementing it. This file is the state of the code and the
-invariants that must not be broken.
+Working notes for agents: the state of the code, the invariants that must not
+be broken, and where everything is.
 
-Last substantive update: 2026-11-25 (benchmark v2: per-model construction).
-The previous design (fixed ConfiQA items under N/S/C/R, margin-flip steering)
-is the git tag `milestone-1-nscr-pilot`; its CLAUDE.md is in that commit.
+Last substantive update: 2026-12-18 (fixes after the first real builds,
+DECISIONS.md #47–56; docs consolidated). Before that: 2026-11-25 (benchmark
+v2: per-model construction). The previous design (fixed ConfiQA items under
+N/S/C/R, margin-flip steering) is the git tag `milestone-1-nscr-pilot`.
+
+## Documents
+
+| File | Role | Update it when |
+|---|---|---|
+| `README.md` | **General description** for humans: the idea, recipes, tasks, how to run (local, SLURM, Colab), outputs, adding a method | the interface or the commands change |
+| `CLAUDE.md` | this file: code state, invariants, method inventory, file index | the code changes |
+| `DECISIONS.md` | **Implemented**: what is built, and every choice made while building it, numbered | a choice is made or revised (append, never renumber) |
+| `ROADMAP.md` | **Planned**: code work in priority order, not-built features, open questions | something is planned, or done (then move it to DECISIONS) |
+| `FINDINGS.md` | **Results**: how to read `card.md`, the belief-validation procedure (O1–O6), first-build and pilot results | a build or a run is analysed |
+| `PAPER_PLAN.md` | **Paper**: claim, outline, phased checklist (written with the user and another agent) | the paper's scope or status changes |
+| `LLM Conflicts Benchmark Breakdown.docx` | the authority for every definition (untracked) | never, by us |
+| `Context_Parametric_Slides-10.pdf` | student topics (untracked) | — |
+| `scripts/build_and_run.sh` | SLURM job: build, then a pilot harness run | — |
+
+Do not add new top-level `.md` files: put the content in one of the above.
+Merged on 2026-12-18: the Colab guide (→ README), the card checklist, the
+belief analysis and the pilot write-up (→ FINDINGS). The old `PLAN.md` (design
++ Marie Curie worked example), `IDEAS.md` (audit of the N/S/C/R harness),
+`Initial.md` (the milestone-1 README) and `pilot_report.md` are in git history.
 
 ## What this is
 
@@ -28,7 +47,8 @@ pipeline run once per model, not a fixed file.
 
 ```
 construct/          benchmark construction - five steps, one file each
-  relations.yaml    per-relation metadata: single_valued, paraphrases, np
+  relations.yaml    per-relation metadata: single_valued, paraphrases, np,
+                    synonyms / parents / vague / drop_aliases, filler_block
   match.py          THE answer matcher (word boundary, min 3 chars)
   seed.py           1. ConfiQA records -> facts.jsonl, pools.json   (no model)
   beliefs.py        2. closed-book elicitation -> beliefs.jsonl     (GPU)
@@ -44,6 +64,7 @@ methods/            baselines.py (mine), contrastive.py, representations.py
 core/               model.py, prompts.py, positions.py, activations.py, artifacts.py
 configs/default.yaml   one config for build and harness
 tests/smoke.py      end-to-end on CPU with a tiny random model
+scripts/            build_and_run.sh (SLURM)
 bench/              OUTPUT, gitignored: bench/_seed/, bench/<model>/
 data/               the ConfiQA seed, gitignored
 ```
@@ -75,7 +96,7 @@ data/               the ConfiQA seed, gitignored
 | `adacad` | contrastive | ctx, mem, span | per-token JSD weight |
 | `ckplug` | contrastive | ctx, mem, span | entropy-gated; `(1−2a)` coefficient — see its docstring |
 | `caa` | representations | ctx, mem | plain mean-difference |
-| `act_add` | representations | ctx, mem | orthogonalized against the "context present" direction |
+| `act_add` | representations | ctx, mem | orthogonalized against the "context present" direction; both: raw mean diff, one layer, ≥ 5 per class |
 
 Not built: the entailment reference baseline, the component family (student
 topic), anything fine-tuned.
@@ -127,7 +148,12 @@ topic), anything fine-tuned.
 17. **One tokenisation path: `ModelWrapper.encode`.** It skips the tokenizer's
     BOS when the chat template already wrote one. The old code tokenised the
     templated text with special tokens on, i.e. a double BOS on Llama/Gemma.
-18. **Answers are matched only through `construct/match.py`.**
+18. **Answers are matched only through `construct/match.py`**, against
+    **canonical** pool entries (`seed.canon`, `seed.canonical_qids`); "a and b
+    cannot both be true" is only ever `seed.compatible`.
+19. **Nothing on disk is reused under other settings or text.** Beliefs carry
+    their `elicit` signature, measurements a `key` (text + settings), cache
+    entries a text hash. A re-run redoes exactly what changed.
 
 ## Conventions
 
@@ -156,6 +182,10 @@ python -m conflict_bench.evaluate conflict_bench/bench/<model>/runs/<name>   # r
 python -m conflict_bench.tests.smoke
 ```
 
+Cluster: `sbatch --export=ALL,MODEL=<id or path>[,BUILD_ARGS=...,HARNESS_ARGS=...,SKIP_BUILD=1] scripts/build_and_run.sh`
+(details in README.md). The user submits jobs; **do not change code that a
+submitted job will read without telling them first**.
+
 `build.py` and `harness.py` are deliberately straight lines. Keep them so.
 
 ## Testing without a GPU
@@ -173,9 +203,17 @@ vocabulary is real; keep `--measure` small.
 
 ## Known gaps and caveats
 
-- **Nothing has been run on a real model yet.** The thresholds in
-  `beliefs:` and the abstention regex are untested against real answers;
-  read `card.md` after the first build before trusting any number.
+- **First real builds (Phi-3.5-mini, Gemma-2-2b, 2026-12-11)** are analysed
+  in `FINDINGS.md` §3; the fixes are DECISIONS.md #47–56. They need a full
+  rebuild (the generation length changed). Not yet checked: test-retest
+  reliability of the states, and a manual audit of 50 beliefs per model.
+- **CAA / ActAdd were broken in the pilot** (vectors as long as the hidden
+  state, at three layers: token salad). Fixed in DECISIONS #57, not yet
+  verified on a real model; see ROADMAP.md §1. An activation-steering
+  vector's size relative to ‖h‖ (`norm_ratio_L*`) is the first thing to check.
+- Sampling (`ModelWrapper.sample`) is HF `generate` and is not seeded.
+- For native language, a nationality word counts as the language ("the French
+  poet" → French): the strings are the same.
 - Greedy decoding and teacher-forcing under an intervention re-run the full
   prompt for every token (no KV cache). Simple and identical for all methods,
   but the steering loop is the slow part of a run.
@@ -186,4 +224,4 @@ vocabulary is real; keep `--measure` small.
   is only right on a cold cache.
 - CK-PLUG is reimplemented from the paper's equations, not vendored. AdaCAD's
   push toward memory extrapolates past the paper.
-- See `DECISIONS.md` § "Not built yet".
+- What is not built: `ROADMAP.md` §3.

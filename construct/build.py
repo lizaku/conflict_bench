@@ -11,9 +11,12 @@
 
 `--limit N` elicits beliefs for N seed facts spread over the relations
 instead of all 6000; everything downstream follows from that.  The two GPU
-steps append as they go and skip what is already on disk, so an interrupted
-build is resumed by running the same command again.  `--steps` runs a subset,
-e.g. `--steps contexts,export` after editing a recipe (no GPU needed).
+steps append as they go and skip what is already on disk *under the same
+settings and text*, so an interrupted build is resumed by running the same
+command again, and a build with a changed `max_new_tokens` (or rebuilt
+contexts) redoes exactly what changed.  `--steps` runs a subset, e.g.
+`--steps seed,contexts,export` after editing a recipe or relations.yaml (no
+GPU needed for those three).
 """
 import argparse
 
@@ -45,9 +48,12 @@ def main(argv=None):
     if "beliefs" in steps:
         beliefs.run(cfg, model, facts, pools, limit)
     if "contexts" in steps:
-        # states are re-derived from the stored signals, so editing the
-        # `beliefs:` thresholds takes effect with --steps contexts,measure,export
-        contexts.run(cfg, facts, beliefs.relabel(cfg), pools, model_name(cfg))
+        # clusters, `a` and states are re-derived from the stored answer texts,
+        # so a change to the thresholds, the pools or the matcher takes effect
+        # with --steps seed,contexts,measure,export (measure redoes only the
+        # instances whose text changed)
+        contexts.run(cfg, facts, beliefs.relabel(cfg, facts, pools), pools,
+                     model_name(cfg))
     if "measure" in steps:
         measure.run(cfg, model, args.measure_limit)
     if "export" in steps:

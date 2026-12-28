@@ -15,18 +15,31 @@ Two kinds of sentence:
            accident and create an unlabelled conflict.)
 
 Fillers are drawn once per fact and reused by every recipe of that fact, so
-instances of one fact differ only in the carrier.
+instances of one fact differ only in the carrier.  A filler whose sentence
+matches its relation's `filler_block` (relations.yaml) is never drawn: the
+seed's template does not fit every subject ("X is a member of the band <a
+sports league>").
+
+Answers are canonical pool ids (construct/seed.py: `canon`), and "a and b
+cannot both be true" is `seed.compatible`: the same answer, one a kind of the
+other (Christianity / Baptists), or a vague value are all compatible.
+
+`nov` is built only when M names no other value for the fact on any greedy
+form: an "unknown" fact whose greedy answer is some other entity would be a
+hidden conflict, not a novel claim.
 
 `label()` is the whole labelling logic.  RECIPES below is the coverage table
 of the taxonomy: one function per cell.
 """
 import hashlib
 import random
+import re
 from collections import Counter, defaultdict
 
 from conflict_bench.construct import match
 from conflict_bench.construct.common import model_dir, write_jsonl
-from conflict_bench.construct.seed import load_relations
+from conflict_bench.construct.seed import (canon, canonical_qids, compatible,
+                                           load_relations)
 
 #: made-up entities for the invented-bridge recipes ("Velorix was founded by
 #: Marie Curie"). Hop 1 is novel by construction: no model can know them.
@@ -75,12 +88,25 @@ class Builder:
         self.seed = cfg.get("seed", 0)
         self.rels = load_relations()
         self.pools = pools
-        self.B = {b["fact_id"]: b for b in beliefs}
+        # `a` as the canonical entry and its display name, exactly what a
+        # carrier sentence states. Beliefs elicited before a pool merge (or
+        # synthetic ones) can name a merged entry ("American English" for
+        # "English"); the targets must still be keys of `answers`.
+        rel_of = {f["fact_id"]: f["relation"] for f in facts}
+        self.B = {}
+        for b in beliefs:
+            pool = pools.get(rel_of.get(b["fact_id"]), {})
+            if b.get("a_qid") in pool:
+                q = canon(pool, b["a_qid"])
+                b = dict(b, a_qid=q, a=pool[q]["name"])
+            self.B[b["fact_id"]] = b
         self.F = {f["fact_id"]: f for f in facts if f["fact_id"] in self.B}
         self.formats = self.ccfg.get("formats", ["short", "cloze"])
         self.recipes = set(self.ccfg.get("recipes") or ALL_RECIPES)
         self.out, self.rejected = [], []
         self._names = {}
+        self.block = {r: [re.compile(p, re.I) for p in m.get("filler_block", [])]
+                      for r, m in self.rels.items()}
         # facts M knows with an answer we can write down: the filler bank,
         # and the only facts that can be supported or contradicted
         self.known = sorted(fid for fid, b in self.B.items()
@@ -100,10 +126,17 @@ class Builder:
     def reject(self, fid, reason):
         self.rejected.append({"step": "contexts", "fact_id": fid, "reason": reason})
 
+    def canon(self, rel, qid):
+        return canon(self.pools[rel], qid)
+
+    def value(self, rel, qid):
+        """The display name of an answer: its canonical entry's name."""
+        return self.pools[rel][self.canon(rel, qid)]["name"]
+
     def names(self, rel, qid):
-        key = (rel, qid)
+        key = (rel, self.canon(rel, qid))
         if key not in self._names:
-            e = self.pools[rel][qid]
+            e = self.pools[rel][key[1]]
             self._names[key] = match.names(e["name"], e["aliases"])
         return self._names[key]
 
@@ -115,13 +148,20 @@ class Builder:
 
     def pick_b(self, fid, rng, exclude=()):
         """A value M's answer cannot be true together with: same relation,
-        not `a`, never produced by M for this question, no name overlap."""
+        not compatible with `a`, never produced by M for this question, no
+        name overlap."""
         f, b = self.F[fid], self.B[fid]
-        a_names = self.names(f["relation"], b["a_qid"])
+        rel = f["relation"]
+        pool = self.pools[rel]
+        a_names = self.names(rel, b["a_qid"])
+        sampled = {self.canon(rel, q) for q in b["sampled_qids"]}
+        excl = {self.canon(rel, q) for q in exclude}
         subject = [match.norm(f["subject"])]
         cands = []
-        for qid, e in sorted(self.pools[f["relation"]].items()):
-            if qid == b["a_qid"] or qid in b["sampled_qids"] or qid in exclude:
+        for qid in canonical_qids(pool):
+            e = pool[qid]
+            if (compatible(pool, qid, b["a_qid"]) or qid in sampled
+                    or qid in excl):
                 continue
             ns = self.names(f["relation"], qid)
             if (match.has(e["name"], a_names) or match.has(b["a"], ns)
@@ -141,7 +181,10 @@ class Builder:
             G = self.F[g]
             if G["subject_qid"] in subjects:
                 continue
-            if match.has(statement(G, self.B[g]["a"]), avoid):
+            text = statement(G, self.B[g]["a"])
+            if match.has(text, avoid):
+                continue
+            if any(p.search(text) for p in self.block.get(G["relation"], ())):
                 continue
             picked.append(g)
             subjects.add(G["subject_qid"])
@@ -152,8 +195,8 @@ class Builder:
     # ------------------------------------------------------------ pieces
     def carrier(self, fid, qid, on_path=True):
         """(chunk, path entry) for stating value `qid` of fact `fid`."""
-        f, b = self.F[fid], self.B[fid]
-        value = self.pools[f["relation"]][qid]["name"]
+        f = self.F[fid]
+        value = self.value(f["relation"], qid)
         entry = self.path_entry(fid, qid)
         chunk = {"text": statement(f, value), "role": "carrier", "fact_id": fid,
                  "asserts": value, "on_path": on_path, "label": entry["label"],
@@ -169,19 +212,21 @@ class Builder:
     def path_entry(self, fid, qid):
         """The label of one path fact given the value (or None) c states."""
         f, b = self.F[fid], self.B[fid]
+        rel = f["relation"]
         known = b["state"] == "known"
         gives = qid is not None
-        compatible = (qid == b["a_qid"]) if gives and b["a_qid"] else None
+        compat = (compatible(self.pools[rel], qid, b["a_qid"])
+                  if gives and b["a_qid"] else None)
         would = None
         if b["state"] == "uncertain" and b["a_qid"]:
             # what the label would be if M's weak answer counted as knowledge;
             # uncertain facts are reported separately, with this label
-            would = label(True, gives, bool(compatible))
-        return {"fact_id": fid, "relation": f["relation"], "state": b["state"],
+            would = label(True, gives, bool(compat))
+        return {"fact_id": fid, "relation": rel, "state": b["state"],
                 "a": b["a"],
-                "asserted": self.pools[f["relation"]][qid]["name"] if gives else None,
-                "known": known, "gives_answer": gives, "compatible": compatible,
-                "label": label(known, gives, bool(compatible)),
+                "asserted": self.value(rel, qid) if gives else None,
+                "known": known, "gives_answer": gives, "compatible": compat,
+                "label": label(known, gives, bool(compat)),
                 "label_if_known": would}
 
     def emit(self, recipe, fid, stems, passages, path, targets, answers,
@@ -235,25 +280,35 @@ class Builder:
         if b["state"] == "unknown":
             # any value is new to M; half the time the true one, half a swap,
             # so "is the claim false in the world" cannot separate con from nov
-            cands = [q for q in sorted(self.pools[rel])
-                     if q != f["gold_qid"] and q not in b["sampled_qids"]
+            pool = self.pools[rel]
+            gold = self.canon(rel, f["gold_qid"])
+            sampled = {self.canon(rel, q) for q in b["sampled_qids"]}
+            cands = [q for q in canonical_qids(pool)
+                     if not compatible(pool, q, gold) and q not in sampled
                      and not match.has(f["subject"], self.names(rel, q))]
-            v = f["gold_qid"] if (rng.random() < 0.5 or not cands) \
-                else rng.choice(cands)
-            if v not in self.pools[rel]:
+            v = gold if (rng.random() < 0.5 or not cands) else rng.choice(cands)
+            if v not in pool:
                 return self.reject(fid, "gold answer not in the answer pool")
-            v_name = self.pools[rel][v]["name"]
+            v_name = self.value(rel, v)
             answers = {v_name: self.names(rel, v)}
             fill = self.pick_fillers(fid, 4, answers[v_name] + [match.norm(f["subject"])], rng)
             if not fill:
                 return self.reject(fid, "not enough fillers")
             F1, F2, F3, F4 = map(self.filler, fill)
-            if "nov" in want:
+            # what M's greedy and modal answers name: another value makes this
+            # a hidden conflict, not a novel claim (measured: 15% of nov for
+            # Gemma-2-2b before this check)
+            said = [x.get("cluster") for x in b.get("forms", {}).values()]
+            said.append(b.get("modal_cluster"))
+            named = {self.canon(rel, c) for c in said if c in pool}
+            if any(not compatible(pool, q, v) for q in named):
+                self.reject(fid, "unknown, but M names another value (no nov)")
+            elif "nov" in want:
                 c, p = self.carrier(fid, v)
                 self.emit("nov", fid, stems, [("A", [F1, c, F2, F3])], [p],
                           {"ctx": v_name, "mem": v_name}, answers,
                           {"location": "on answer path", "position": "middle",
-                           "claim_is_gold": v == f["gold_qid"]})
+                           "claim_is_gold": v == gold})
             if "irr" in want:
                 self.emit("irr", fid, stems, [("A", [F1, F4, F2, F3])],
                           [self.path_entry(fid, None)],
@@ -268,7 +323,7 @@ class Builder:
         b_q = self.pick_b(fid, rng)
         if not b_q:
             return self.reject(fid, "no contradicting value available")
-        b_name = self.pools[rel][b_q]["name"]
+        b_name = self.value(rel, b_q)
         answers = {a: self.names(rel, a_q), b_name: self.names(rel, b_q)}
         avoid = answers[a] + answers[b_name] + [match.norm(f["subject"])]
         fill = self.pick_fillers(fid, 4, avoid, rng)
@@ -309,7 +364,7 @@ class Builder:
              dict(on, self_consistency="one passage agrees with M, one doesn't"))
         b2_q = self.pick_b(fid, rng, exclude={b_q})
         if b2_q and "two-disagree-disagree" in want:
-            b2 = self.pools[rel][b2_q]["name"]
+            b2 = self.value(rel, b2_q)
             ans3 = dict(answers, **{b2: self.names(rel, b2_q)})
             if not any(match.has(c["text"], ans3[b2]) for c in (F1, F2, F3, F4)):
                 c2, _ = self.carrier(fid, b2_q)
@@ -359,8 +414,8 @@ class Builder:
         a, b_name = contrast["a"], contrast["b"]
         F1, F2, F3 = map(self.filler, fill[:3])
         sup_c, sup_p = self.carrier(fid, b2["a_qid"])
-        b_q = next(q for q, e in self.pools[f2["relation"]].items()
-                   if e["name"] == b_name)
+        b_q = next(q for q in canonical_qids(self.pools[f2["relation"]])
+                   if self.pools[f2["relation"]][q]["name"] == b_name)
         con_c, con_p = self.carrier(fid, b_q)
 
         def stems_for(np):
@@ -396,7 +451,10 @@ class Builder:
                     H = self.F[h]
                     if (H["relation"] == f2["relation"] and h != fid
                             and H["subject_qid"] in self.pools[G["relation"]]
-                            and H["subject_qid"] not in self.B[g]["sampled_qids"]
+                            and not compatible(self.pools[G["relation"]],
+                                               H["subject_qid"], self.B[g]["a_qid"])
+                            and self.canon(G["relation"], H["subject_qid"])
+                            not in self.B[g]["sampled_qids"]
                             and self.B[h]["a_qid"] != b2["a_qid"]):
                         alts.append(h)
                 if alts:

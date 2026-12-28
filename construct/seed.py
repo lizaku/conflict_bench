@@ -8,10 +8,26 @@ every context sentence is later produced by filling a cloze template.
     pools.json    {relation: {qid: {name, aliases}}} - every entity that
                   appears as an answer of the relation (original or
                   counterfactual in ConfiQA); candidate values for `b`
+
+The pools are cleaned before use (`clean_pool`), because every answer is read
+through them:
+
+  canonical   entities that are the same answer are merged into one
+              ("Catholic" / "Catholicism", "American English" / "English"):
+              the others get `canon: <qid>`, and only canonical entries are
+              ever matched or offered as `b`.  Always go through `canon()`.
+  aliases     an alias is dropped when it would name another entity: it sits
+              inside another entity's name ("peso" in "Argentine convertible
+              peso"), it is a short lower-case code ("fra"), a common word
+              ("CAN" for Canada), or relations.yaml lists it (`drop_aliases`,
+              e.g. "American" for American English).
+  hierarchy   `parents` in relations.yaml ("Baptists" -> "Protestantism") and
+              `vague` values make two different answers compatible; see
+              `compatible()`.  A compatible value is never used as `b`.
 """
 import ast
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 
 import yaml
 
@@ -24,6 +40,139 @@ RELATIONS = ROOT / "construct" / "relations.yaml"
 
 def load_relations() -> dict:
     return yaml.safe_load(RELATIONS.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------- the pools
+#: short aliases that are ordinary words once lower-cased ("CAN" for Canada)
+COMMON_SHORT = {"can", "guy", "por", "dan", "fin", "mal", "bel", "sid", "ben",
+                "jan", "art", "war", "bar", "car", "sun", "con", "pro", "gel",
+                "ves", "man", "bee", "baa", "yen", "eth", "ned", "mul"}
+
+
+def canon(pool, qid):
+    """The canonical id of `qid` in one relation's pool."""
+    e = pool.get(qid)
+    return e.get("canon", qid) if e else qid
+
+
+def canonical_qids(pool) -> list:
+    return sorted(q for q, e in pool.items() if "canon" not in e)
+
+
+def compatible(pool, q1, q2) -> bool:
+    """Can both answers be true at once?  Same answer, one is an ancestor of
+    the other (Christianity / Baptists), or either is vague."""
+    c1, c2 = canon(pool, q1), canon(pool, q2)
+    if c1 == c2:
+        return True
+    e1, e2 = pool.get(c1, {}), pool.get(c2, {})
+    if e1.get("vague") or e2.get("vague"):
+        return True
+    return c1 in e2.get("ancestors", ()) or c2 in e1.get("ancestors", ())
+
+
+def _keep_alias(alias, dropped) -> bool:
+    n = match.norm(alias)
+    if n in dropped:
+        return False
+    if len(n.replace(" ", "")) <= 3:        # codes: keep "USA", drop "fra", "CAN"
+        return alias.strip(" .()").isupper() and n not in COMMON_SHORT
+    return True
+
+
+def clean_pool(pool, meta) -> dict:
+    """Merge duplicate answers, drop colliding aliases, attach the hierarchy.
+    Returns counts for the log."""
+    ids = sorted(pool)
+    nn = {q: match.norm(pool[q]["name"]) for q in ids}
+    na = {q: {match.norm(a) for a in pool[q]["aliases"]} for q in ids}
+    by_name = defaultdict(list)
+    for q in ids:
+        by_name[nn[q]].append(q)
+
+    up = {q: q for q in ids}                     # union-find
+    def find(q):
+        while up[q] != q:
+            up[q] = up[up[q]]
+            q = up[q]
+        return q
+    def union(a, b):
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            up[max(ra, rb)] = min(ra, rb)
+
+    for qs in by_name.values():                  # same name
+        for q in qs[1:]:
+            union(qs[0], q)
+    for q in ids:                                # an alias is another's name
+        for a in na[q]:
+            for r in by_name.get(a, ()):
+                union(q, r)
+    preferred = {}
+    for group in meta.get("synonyms", []):       # hand-written synonyms
+        names_ = [match.norm(n) for n in group]
+        qs = [q for n in names_ for q in by_name.get(n, ())]
+        for q in qs[1:]:
+            union(qs[0], q)
+        if qs:
+            preferred[find(qs[0])] = qs[0]       # the first name listed wins
+
+    comps = defaultdict(list)
+    for q in ids:
+        comps[find(q)].append(q)
+    rep_of = {}
+    for root, qs in comps.items():
+        rep = preferred.get(root, min(qs))
+        for q in qs:
+            rep_of[q] = rep
+
+    dropped = {match.norm(a) for a in meta.get("drop_aliases", [])}
+    merged = 0
+    for rep, qs in ((r, [q for q in ids if rep_of[q] == r]) for r in set(rep_of.values())):
+        e = pool[rep]
+        extra = set()
+        for q in qs:
+            if q != rep:
+                pool[q]["canon"] = rep
+                extra |= {pool[q]["name"], *pool[q]["aliases"]}
+                merged += 1
+        e["aliases"] = sorted(a for a in set(e["aliases"]) | extra
+                              if match.norm(a) != nn[rep])
+
+    n_drop = 0
+    reps = sorted(set(rep_of.values()))
+    for rep in reps:
+        # names of every OTHER answer: an alias inside one of them would win
+        # the match for the wrong entity ("peso" in "Argentine ... peso")
+        others = [nn[q] for q in ids if rep_of[q] != rep]
+        keep = []
+        for a in pool[rep]["aliases"]:
+            n = match.norm(a)
+            inside = any(f" {n} " in f" {o} " for o in others)
+            if _keep_alias(a, dropped) and not inside:
+                keep.append(a)
+            else:
+                n_drop += 1
+        pool[rep]["aliases"] = keep
+
+    rep_by_name = {nn[q]: rep_of[q] for q in ids}
+    parent = {}
+    for child, par in (meta.get("parents") or {}).items():
+        c, p = rep_by_name.get(match.norm(child)), rep_by_name.get(match.norm(par))
+        if c and p and c != p:
+            parent[c] = p
+    for rep in reps:
+        chain, q = [], parent.get(rep)
+        while q and q not in chain and q != rep:
+            chain.append(q)
+            q = parent.get(q)
+        if chain:
+            pool[rep]["ancestors"] = chain
+    for v in meta.get("vague", []):
+        r = rep_by_name.get(match.norm(v))
+        if r:
+            pool[r]["vague"] = True
+    return {"merged": merged, "aliases dropped": n_drop}
 
 
 def cloze_stem(template):
@@ -105,6 +254,11 @@ def run(cfg):
                 "gold_aliases": list(r.get("orig_alias") or []),
                 "question": r["question"].strip(), "cloze": cloze,
                 "cloze_stem": cloze_stem(cloze)})
+
+    log = Counter()
+    for rel, pool in pools.items():
+        log.update(clean_pool(pool, rels.get(rel, {})))
+    print(f"[seed] pools: {dict(log)}")
 
     folds = fold_map(facts, int(cfg.get("n_folds", 5)))
     for f in facts:

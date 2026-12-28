@@ -94,8 +94,11 @@ class PromptSpec:
             return body, 0
         return text, idx
 
-    def continuation(self, answer: str) -> str:
-        return answer if self.uses_chat() else " " + answer
+    def continuation(self, answer: str, mid_text: bool = False) -> str:
+        """`mid_text`: the prompt already ends inside M's turn (an answer
+        prefix such as the cloze stem was appended), so the answer continues
+        that text and carries its leading space even under a chat template."""
+        return answer if self.uses_chat() and not mid_text else " " + answer
 
     # ---------------------------------------------------------------- build
     def render(self, stem, passages=(), instruction=""):
@@ -173,6 +176,6 @@ def wrap_chat(text: str) -> str:
     return DEFAULT._wrap(text)[0]
 
 
-def continuation(answer: str) -> str:
+def continuation(answer: str, mid_text: bool = False) -> str:
     """The teacher-forced continuation string - ask this, never `" " + a`."""
-    return DEFAULT.continuation(answer)
+    return DEFAULT.continuation(answer, mid_text)

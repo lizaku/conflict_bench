@@ -25,6 +25,7 @@ Two controls (`margin`, `logit_lens`) need the answer strings and are marked
 `oracle = True`; the harness gives them the full instance record.  They are
 reference rows, not methods.
 """
+import hashlib
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from functools import cached_property
@@ -66,7 +67,11 @@ class PublicInstance:
     key: str = ""                    # cache key of this view
 
     def __post_init__(self):
-        self.key = self.key or self.instance_id
+        if not self.key:
+            # the id names an instance, not its text: a rebuild that changes a
+            # sentence must not reuse the old activations from the cache
+            text = repr((self.question, self.passages, self.format))
+            self.key = f"{self.instance_id}-{hashlib.sha1(text.encode()).hexdigest()[:8]}"
 
     @classmethod
     def from_record(cls, rec: dict) -> "PublicInstance":

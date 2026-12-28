@@ -1,5 +1,7 @@
 """Paths, config and JSONL helpers shared by the construction steps."""
 import json
+import os
+import re
 from pathlib import Path
 
 import yaml
@@ -11,6 +13,7 @@ DEFAULT_CONFIG = ROOT / "configs" / "default.yaml"
 def load_config(path=None, model=None):
     cfg = yaml.safe_load(Path(path or DEFAULT_CONFIG).read_text(encoding="utf-8"))
     if model:
+        model = os.path.expanduser(model)        # "~/..." is not expanded by sbatch
         m = cfg.get("model")
         cfg["model"] = dict(m, name=model) if isinstance(m, dict) else model
     return cfg
@@ -37,9 +40,21 @@ def seed_dir(cfg) -> Path:
     return d
 
 
+def model_slug(name: str) -> str:
+    """The folder name of a model: the last component of its id or path.
+    A Hugging Face cache snapshot (.../models--google--gemma-2-2b-it/
+    snapshots/<hash>) is named after the model, not the hash."""
+    parts = name.rstrip("/\\").replace("\\", "/").split("/")
+    if (len(parts) >= 3 and parts[-2] == "snapshots"
+            and re.fullmatch(r"[0-9a-f]{40}", parts[-1])
+            and parts[-3].startswith("models--")):
+        return parts[-3].split("--")[-1]
+    return parts[-1]
+
+
 def model_dir(cfg) -> Path:
     """Everything built for one model: bench/<model>/."""
-    d = bench_root(cfg) / model_name(cfg).rstrip("/\\").replace("\\", "/").split("/")[-1]
+    d = bench_root(cfg) / model_slug(model_name(cfg))
     d.mkdir(parents=True, exist_ok=True)
     return d
 

@@ -98,8 +98,9 @@ def check_instances(recs, public):
             assert (lab["conflict_q"], lab["conflict_global"]) == (0, 1)
         if r["recipe"] == "nov":
             assert r["state"] == "unknown" and not lab["conflict_global"]
-        for name in [v for v in (t.get("ctx"), t.get("mem")) if v]:
-            assert name in r["answers"], (r["recipe"], name)
+        span = list((t.get("span") or {}).values())
+        for name in [v for v in [t.get("ctx"), t.get("mem")] + span if v]:
+            assert name in r["answers"], (r["recipe"], name)   # evaluate keys on it
         by_group[(r["group"], r["format"])][r["recipe"]] = r
     n_pairs = 0
     for g in by_group.values():
@@ -112,6 +113,21 @@ def check_instances(recs, public):
             assert sum(a != b for a, b in zip(s, c)) == 1 and len(s) == len(c)
     assert n_pairs, "no sup/con pair was built"
     return n_pairs
+
+
+def check_pools(pools):
+    """The pool cleaning the matcher relies on (seed.clean_pool)."""
+    def qid(rel, name):
+        return next(q for q, e in pools[rel].items() if e["name"] == name)
+    rel = pools["P140"]
+    assert seed.compatible(rel, qid("P140", "Baptists"), qid("P140", "Christianity"))
+    assert seed.compatible(rel, qid("P140", "Catholic"), qid("P140", "Catholicism"))
+    assert not seed.compatible(rel, qid("P140", "Catholicism"), qid("P140", "Protestantism"))
+    assert seed.canon(pools["P103"], qid("P103", "American English")) == qid("P103", "English")
+    peso = pools["P38"][qid("P38", "Mexican peso")]["aliases"]
+    assert "peso" not in [a.lower() for a in peso], peso
+    for p in pools.values():                 # canonical ids point at canonical entries
+        assert all("canon" not in p[e["canon"]] for e in p.values() if "canon" in e)
 
 
 def main(argv=None):
@@ -135,12 +151,16 @@ def main(argv=None):
         cfg["steering"]["max_new_tokens"] = 3
         # one strength per steerer keeps the CPU run short
         cfg["steerers"] = [{"name": s, "strengths": [1.0]} for s in cfg["steerers"]]
+        for s in cfg["steerers"]:          # the fake d gives few per class
+            if s["name"] in ("caa", "act_add"):
+                s["min_per_class"] = 1
         cfg_path = tmp / "smoke.yaml"
         import yaml
         cfg_path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
         d = model_dir(cfg)
 
         facts, pools = seed.run(cfg)
+        check_pools(pools)
 
         # model-free: every recipe on the WHOLE seed, with synthetic beliefs
         full, _ = contexts.Builder(facts, synthetic_beliefs(facts, pools, None, 1),
@@ -200,6 +220,9 @@ def main(argv=None):
             assert (out / "steering.csv").exists()
             failed = [s for s in man["skipped"] if "failed" in s]
             assert not failed, failed
+            for s in ("caa", "act_add"):           # the vectors were fitted
+                p = out / "predictions" / f"{s}.steering.jsonl"
+                assert p.exists() and p.stat().st_size > 0, f"{s}: no rows"
         print("\n[smoke] PASSED")
         if args.keep:
             print("[smoke] kept:", tmp)

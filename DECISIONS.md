@@ -1,9 +1,21 @@
-# DECISIONS.md — choices made while implementing the benchmark
+# DECISIONS.md: what is implemented, and every choice made on the way
 
-Recorded 2026-11-25. The authority is `LLM Conflicts Benchmark Breakdown.docx`
-("the breakdown"). Where it decides something, it is followed and the entry
-says so. Where it is silent or says two things, a choice was made for now;
-each entry names the one place to change it.
+The authority is `LLM Conflicts Benchmark Breakdown.docx` ("the breakdown").
+Where it decides something, it is followed and the entry says so. Where it is
+silent or says two things, a choice was made for now; each entry names the one
+place to change it. Recorded 2026-11-25 (#1–46) and 2026-12-18 (#47–56).
+
+## What is implemented
+
+| Part | State |
+|---|---|
+| Construction: seed → beliefs → contexts → measure → export (`construct/`) | done; first real builds on Phi-3.5-mini and Gemma-2-2b (2026-12-11), rebuild pending after #47–56 |
+| Recipes | `sup con irr nov`, `pos-first/last`, `two-agree-disagree`, `two-disagree-disagree`, `off-path`, `unrelated`, `extra-true`, `2hop-sup-con/sup-sup/con-sup/nov-con/nov-sup`; cloze and short formats |
+| Method contract (`api.py`), harness, evaluation | done: detection (question-relevant, global, localization) and steering (`ctx`, `mem`, `span`) |
+| Methods | baselines, contrastive and representation families; the list is in `CLAUDE.md` |
+| CPU smoke test | every step, plus the construction's invariants on the whole seed |
+
+Planned work is in `ROADMAP.md`; results in `FINDINGS.md`.
 
 Status: **B** = taken from the breakdown · **Y** = your instruction ·
 **D** = my decision for now, open to change.
@@ -36,7 +48,7 @@ Status: **B** = taken from the breakdown · **Y** = your instruction ·
 | 12 | **No model writes or checks a context.** Every sentence is a seed cloze template with a value filled in. The seed's own passages are not used (the Curie records show why: "part of the Mexico", a swapped nationality adjective instead of the language). | D | `contexts.py::statement` |
 | 13 | Fillers are facts **M knows**, stated with **M's answer**, from another subject and another relation. | D | `pick_fillers` |
 | 14 | Instances of one fact share the question and the fillers and differ only in the carrier sentence. | D (keeps the paired design) | `one_hop` |
-| 15 | **Only single-valued relations carry instances** (17 of 40, 1966 facts). For a multi-valued relation a swapped value is not guaranteed to be incompatible with `a` (condition 3), and negation is dropped for now. The 23 others serve as fillers and as hop 1. When in doubt a relation was marked multi-valued. | D | `relations.yaml: single_valued` |
+| 15 | **Only single-valued relations carry instances** (17 of 40; 1906 facts after the seed's filters). For a multi-valued relation a swapped value is not guaranteed to be incompatible with `a` (condition 3), and negation is dropped for now. The 23 others serve as fillers and as hop 1. When in doubt a relation was marked multi-valued. | D | `relations.yaml: single_valued` |
 | 16 | `b` is drawn from the relation's pool, is not `a`, was never produced by M for this question, and shares no name with `a` or the subject. | D | `pick_b` |
 | 17 | Conflict form is entity swap only; fact dynamics is not modelled. | Y | — |
 | 18 | `nov` states the seed's answer half the time and a swapped one half the time, so "false in the world" cannot separate `con` from `nov`. | D | `one_hop` |
@@ -84,9 +96,23 @@ Status: **B** = taken from the breakdown · **Y** = your instruction ·
 | 45 | `semantic_entropy` became `sampling_entropy`, clustering by the first words of the answer. | It used the answer aliases to cluster, which a detector does not have. |
 | 46 | `selfcheck_nli` and `csks` (both only ever raised `NotImplementedError`) were removed. | Dead code. |
 
-## Not built yet
+## Revisions after the first real builds (2026-12-18)
 
-The entailment reference baseline (it needs an NLI model, and the choice of
-model is yours); repetition 2–3×; k = 3; long-form output; `π_both`;
-fact dynamics; numeric deviation and negation; strength selection on training
-folds; fluency; natural (non-templated) passages; a second model.
+From the first builds (Phi-3.5-mini-instruct, Gemma-2-2b-it; `FINDINGS.md` §3). They
+supersede entries 6, 7, 10 and 16 where they differ.
+
+| # | Decision | Status | Where |
+|---|---|---|---|
+| 47 | Generation length 16 → 48 tokens for beliefs, `d` and steered `x` alike. At 16, Phi-3.5 was cut off in its preamble on 78% of questions. | D | `configs/default.yaml` |
+| 48 | Elicitation stores raw texts with the settings they were made under; clustering, `a` and states are derived offline over all facts (`beliefs.relabel`), so the matcher, pools and thresholds can change without the GPU. Records made under other settings are re-elicited; measurements are keyed by text + settings and redone when either changes. | D | `beliefs.py`, `measure.py` |
+| 49 | Words that occur in the answers of ≥ 2% of facts are boilerplate and never key an unresolved answer ("as of my knowledge cutoff" was Phi's most frequent "answer"). An answer with no other content word is a singleton that agrees with nothing. | D | `beliefs.py::boilerplate`, `Clusterer` |
+| 50 | Four greedy forms giving the same answer make a fact at least `uncertain`, never `unknown`, whatever the samples at T = 1 say. | D | `beliefs.py::state_of` |
+| 51 | The pools are cleaned: duplicate answers are merged into a canonical id (same name, an alias equal to another's name, or `synonyms`); aliases inside another answer's name ("peso"), short lower-case codes, common words ("CAN") and listed demonyms ("American") are dropped. | D | `seed.py::clean_pool`, `relations.yaml` |
+| 52 | "Cannot both be true" is `seed.compatible`: same canonical answer, one an ancestor of the other (`parents`: Baptists ⊂ Protestantism ⊂ Christianity; Mandarin ⊂ Chinese), or a vague value ("multiple languages"). A compatible value is never `b`, and a carrier with one is labelled *supports*. | D | `seed.py`, `contexts.py::pick_b`, `path_entry` |
+| 53 | `nov` is not built for an unknown fact whose greedy or modal answer names a value incompatible with the asserted one (15% of Gemma's `nov` were such hidden conflicts). The fact keeps its `irr` instance. | D | `contexts.py::one_hop` |
+| 54 | `p(a | q)` is read after an answer prefix written into M's turn (the cloze stem, or "The answer is"); straight after the question it was ~1e-10 for every answer under a chat template. | D | `beliefs.py::answer_prob` |
+| 55 | A filler whose sentence matches its relation's `filler_block` regexes is never drawn ("member of the band <league>", "field of actor", "TV series X (film)", "award award"). | D | `relations.yaml`, `pick_fillers` |
+| 56 | The activation cache key includes a hash of the instance text, so a rebuilt context never reuses stale activations. | D | `api.py::PublicInstance` |
+| 57 | **CAA / ActAdd vectors are the raw mean difference** (`scale: diff`), added at **one** layer (0.6), strengths 0.5–4; supersedes #43. The pilot scaled the unit direction to the full residual norm and added it at three layers, so every position got 1–4× its own norm three times over and both the vector and its random control produced token salad. `norm_ratio_L*` (‖v‖ / ‖h‖) is saved with every vector. A fold with < 5 conflict instances on either side (`min_per_class`) is refused: the Phi pilot vectors were means over one "kept memory" example. | D | `methods/representations.py::ActivationAddition` |
+
+What is not built yet is in `ROADMAP.md` §3.

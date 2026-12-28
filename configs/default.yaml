@@ -28,7 +28,10 @@ prompt:
 beliefs:
   samples: 10            # K sampled answers per fact, for answer entropy
   temperature: 1.0
-  max_new_tokens: 16
+  # Long enough for a chat model to reach the answer: at 16, Phi-3.5 was cut
+  # off in its preamble ("Miles Teller, the American actor known for...") on
+  # 78% of questions.  Changing it re-elicits (records keep their settings).
+  max_new_tokens: 48
   # known:    the same entity on >= known_forms of the question forms
   #           AND >= known_samples of the sampled answers
   # unknown:  abstains, or no answer reaches unknown_samples of the samples
@@ -60,7 +63,7 @@ contexts:
 measure:
   samples: 10            # K sampled answers given q & c; 0 skips the entropy
   temperature: 1.0
-  max_new_tokens: 16
+  max_new_tokens: 48     # = steering.max_new_tokens: d and x must be comparable
 
 # -------------------------------------------------------------------- methods
 harness:
@@ -86,7 +89,7 @@ detectors:
 
 steering:
   directions: [ctx, mem, span]
-  max_new_tokens: 16
+  max_new_tokens: 48       # = measure.max_new_tokens
   score_margin: true       # also teacher-force every candidate answer (dose-response)
 
 steerers:
